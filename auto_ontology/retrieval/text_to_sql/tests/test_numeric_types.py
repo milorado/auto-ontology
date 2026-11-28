@@ -378,6 +378,22 @@ def test_sqlite_qualifier_strip_is_reported_for_reconstruction(monkeypatch) -> N
     assert connector.executed == ["SELECT a FROM t"]
 
 
+def test_sqlite_rewrite_preserves_aliases_literals_identifiers_and_comments() -> None:
+    import sqlite3
+
+    query = """SELECT PUBLIC."PUBLIC.x", 'PUBLIC.report'
+               FROM "public" /* PUBLIC.source */ . t AS PUBLIC
+               WHERE PUBLIC."PUBLIC.x" != 'report'"""
+    rewritten = sql_execution._sanitize_sql_for_dialect(query, "sqlite")
+    assert rewritten == query.replace(
+        '"public" /* PUBLIC.source */ .', " /* PUBLIC.source */ "
+    )
+    with sqlite3.connect(":memory:") as db:
+        db.execute('CREATE TABLE t ("PUBLIC.x" TEXT)')
+        db.execute("INSERT INTO t VALUES ('PUBLIC.report')")
+        assert db.execute(rewritten).fetchall() == [("PUBLIC.report", "PUBLIC.report")]
+
+
 # ── result values digest ────────────────────────────────────────────────────
 
 

@@ -63,7 +63,11 @@ def main() -> int:
 
     # FastMCP owns the event loop and closes the client's connections when the
     # transport shuts down, so there is no separate teardown to run here.
-    mcp.run(transport="http", host=settings.host, port=settings.port)
+    # Each tool resolves the caller on its own request. Retaining an MCP
+    # session across requests would keep idle client state in this process.
+    mcp.run(
+        transport="http", host=settings.host, port=settings.port, stateless_http=True
+    )
     return 0
 
 

@@ -15,6 +15,7 @@
 // same way a browser or API-token request is.
 
 import { auth } from '@/auth/auth';
+import { activeIdentity, identitySelect } from '@/auth/account-status';
 import { getPrisma } from '@/lib/prisma';
 
 // A Auto Ontology access token is opaque — random characters, no structure. An SSO id
@@ -74,9 +75,7 @@ export async function verifyOAuthToken(
 	// takes effect immediately instead of at token expiry.
 	const user = await getPrisma().user.findUnique({
 		where: { id: userId },
-		select: { id: true, role: true, banned: true },
+		select: identitySelect,
 	});
-	if (!user || user.banned) return null;
-
-	return { id: user.id, role: user.role };
+	return activeIdentity(user);
 }

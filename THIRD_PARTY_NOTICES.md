@@ -24,6 +24,7 @@ build artifact — see `pyproject.toml`, `frontend/package.json`, and the
 | --- | --- | --- | --- |
 | Alembic | >=1.19.1 | MIT | https://github.com/sqlalchemy/alembic |
 | apache-ossie-nvidia-auto-ontology | git (`converters/nvidia`) | Apache-2.0 | https://github.com/apache/ossie |
+| certifi | >=2026.10.19 | MPL-2.0 | https://github.com/certifi/python-certifi |
 | cryptography | >=50.0.1 | Apache-2.0 OR BSD-3-Clause | https://github.com/pyca/cryptography |
 | databricks-sql-connector (`databricks-sql-connector[pyarrow]`) | >=4.4.0 | Apache-2.0 | https://github.com/databricks/databricks-sql-python |
 | DuckDB | >=1.5.5 | MIT | https://github.com/duckdb/duckdb-python |
@@ -178,7 +179,9 @@ accompanies each upstream project at the URLs above.
 
 | Component | Version | License | Project URL |
 | --- | --- | --- | --- |
+| certifi | >=2026.10.19 | MPL-2.0 | https://github.com/certifi/python-certifi |
 | FastMCP | >=3.2.4,<4 | Apache-2.0 | https://github.com/PrefectHQ/fastmcp |
+| MCP Python SDK | >=1.30.0,<2 | MIT | https://github.com/modelcontextprotocol/python-sdk |
 | HTTPX | >=0.28.1 | BSD-3-Clause | https://github.com/encode/httpx |
 | Pydantic | >=2 | MIT | https://github.com/pydantic/pydantic |
 | python-dotenv | >=1.0 | BSD-3-Clause | https://github.com/theskumar/python-dotenv |

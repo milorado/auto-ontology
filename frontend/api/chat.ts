@@ -132,9 +132,8 @@ const consumeSseStream = async (res: Response, callbacks: ChatEventCallbacks): P
 export const streamChat = (
 	payload: ChatRequest,
 	callbacks: StreamChatCallbacks,
+	controller = new AbortController(),
 ): AbortController => {
-	const controller = new AbortController();
-
 	// The backend answers with the SQL/prose first (`result`), then generates
 	// and persists the chart/table bubble itself and streams it back as a
 	// separate `charts` event — no second request needed from here.

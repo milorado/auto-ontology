@@ -18,7 +18,7 @@ import { Icon, IconName } from '@/common/icons';
 
 type ChatInputProps = {
 	/** Resolves false when the question was refused, so the text can be restored. */
-	onSend: (text: string) => Promise<boolean>;
+	onSend: (text: string) => Promise<boolean | null>;
 	onStop: () => void;
 	isLoading: boolean;
 };
@@ -59,7 +59,7 @@ export const ChatInput = ({ onSend, onStop, isLoading }: ChatInputProps) => {
 			setHasText(false);
 
 			const accepted = await onSend(text);
-			if (accepted) return;
+			if (accepted !== false) return;
 
 			const target = textareaRef.current;
 			if (!target || target.value.trim()) return;

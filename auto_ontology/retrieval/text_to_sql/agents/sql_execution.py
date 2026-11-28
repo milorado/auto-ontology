@@ -9,8 +9,12 @@ Executes validated SQL via the injected DB connector.
 """
 
 import logging
-import re
 from typing import Any, Dict, Optional
+
+import sqlglot
+from sqlglot import exp
+from sqlglot.errors import SqlglotError
+from sqlglot.tokens import TokenType
 
 from auto_ontology.connectors.db_errors import is_infrastructure_error
 from auto_ontology.retrieval.text_to_sql.base import BaseAgent, record_thought
@@ -87,8 +91,29 @@ class QueryResponse:
 
 def _sanitize_sql_for_dialect(sql: str, dialect: str) -> str:
     """Strip invalid schema qualifiers for dialects that don't use them."""
-    if (dialect or "").lower() == "sqlite":
-        return re.sub(r"\bPUBLIC\.", "", sql, flags=re.IGNORECASE)
+    if (dialect or "").lower() != "sqlite" or "public" not in sql.lower():
+        return sql
+    try:
+        tree = sqlglot.parse_one(sql, read="sqlite")
+        qualifiers = {
+            identifier.meta["start"]
+            for node in tree.find_all(exp.Table, exp.Column)
+            if isinstance(identifier := node.args.get("db"), exp.Identifier)
+            and identifier.name.casefold() == "public"
+            and "start" in identifier.meta
+        }
+        if not qualifiers:
+            return sql
+        tokens = sqlglot.tokenize(sql, read="sqlite")
+    except SqlglotError:
+        return sql
+
+    # Edit only the identifier and following dot. Re-rendering the full AST
+    # could normalize other SQLite syntax and alter comments or literal text.
+    for identifier, dot in reversed(list(zip(tokens, tokens[1:]))):
+        if identifier.start in qualifiers and dot.token_type == TokenType.DOT:
+            sql = sql[: dot.start] + sql[dot.end + 1 :]
+            sql = sql[: identifier.start] + sql[identifier.end + 1 :]
     return sql
 
 

@@ -4,11 +4,15 @@
 
 import { headers } from 'next/headers';
 import { redirect } from 'next/navigation';
+import { isAccountBanned } from '@/auth/account-status';
 import { auth } from '@/auth/auth';
 import { Role } from '@/enums/auth';
 
 /** Authoritative session lookup for server components and route handlers. */
-export const getCurrentSession = async () => auth.api.getSession({ headers: await headers() });
+export const getCurrentSession = async () => {
+	const session = await auth.api.getSession({ headers: await headers() });
+	return session && !isAccountBanned(session.user) ? session : null;
+};
 
 /** Require any authenticated user; redirect to /login otherwise. */
 export const requireUser = async () => {

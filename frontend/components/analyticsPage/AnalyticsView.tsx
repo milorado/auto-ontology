@@ -15,13 +15,11 @@ import { SkeletonTable } from '@/common/Skeleton';
 import { Table } from '@/common/Table';
 import { Toast } from '@/common/Toast';
 import { analyticsApi } from '@/api/analytics';
+import { analyticsToCsv } from './export-csv';
 import { formatDate } from '@/common/date';
 import { usePagination } from '@/hooks/usePagination';
 import type { ConversationAnalytics } from '@/types/analytics';
 import type { TableColumn } from '@/types/table';
-
-const CSV_HEADERS = ['Timestamp', 'User', 'Source', 'Question', 'Reasoning', 'SQL'];
-const escapeCsv = (value: string) => `"${value.replace(/"/g, '""')}"`;
 
 const COLUMNS: TableColumn<ConversationAnalytics>[] = [
 	{
@@ -113,22 +111,7 @@ export const AnalyticsView = () => {
 	}, [skip, pageSize]);
 
 	const downloadRows = (analytics: ConversationAnalytics[]) => {
-		const lines = [
-			CSV_HEADERS.join(','),
-			...analytics.map((row) =>
-				[
-					formatDate(row.question_timestamp),
-					row.user.name || row.user.email,
-					row.source ?? '',
-					row.question ?? '',
-					row.response ?? '',
-					row.sql ?? '',
-				]
-					.map(escapeCsv)
-					.join(','),
-			),
-		];
-		const csv = lines.join('\r\n');
+		const csv = analyticsToCsv(analytics);
 
 		const blob = new Blob([`\uFEFF${csv}`], { type: 'text/csv;charset=utf-8;' });
 		const url = URL.createObjectURL(blob);

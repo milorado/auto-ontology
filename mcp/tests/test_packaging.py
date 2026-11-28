@@ -82,7 +82,12 @@ def test_stays_independent_of_the_backend_distribution() -> None:
     names = _pyproject()["project"]["dependencies"]
 
     assert not any("auto-ontology-server" in name for name in names)
-    assert len(names) <= 5
+    # Security floors for trust/transport remain lightweight. Guard backend
+    # coupling rather than an arbitrary number of direct dependencies.
+    assert not any(
+        name.startswith(("sqlalchemy", "psycopg", "langgraph", "langchain", "pandas"))
+        for name in names
+    )
 
 
 def test_version_is_reported_not_raised() -> None:

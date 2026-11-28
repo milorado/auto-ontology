@@ -2,15 +2,7 @@
 # All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""A failed embed must never reset the live catalog.
-
-``run_ingest`` resets the data VDB lazily, on the first chunk with something
-to write, so that a dead endpoint or a bad key leaves the previous run's rows
-in place. A chunk whose every request failed still comes back as rows, each
-without an embedding -- or, from older code paths, with an empty one -- and
-those must count as "nothing to write" -- otherwise the reset fires and every row it was meant to
-replace is then skipped on write.
-"""
+"""A failed catalog embedding refresh must leave the previous index live."""
 
 from __future__ import annotations
 
@@ -26,11 +18,18 @@ class _Connector:
 
 class _RecordingVdb:
     def __init__(self) -> None:
-        self.written: list[Any] = []
+        self.written = ["old-a", "old-b"]
 
-    def run(self, records: list) -> int:
-        self.written.extend(records)
-        return sum(len(batch) for batch in records)
+    def replace_database_records(
+        self, chunks: Iterator[list], *, expected_rows: int
+    ) -> int:
+        records = [r for chunk in chunks for r in chunk]
+        assert len(records) == expected_rows
+        self.written = [record["metadata"]["id"] for record in records]
+        return len(records)
+
+    def close(self) -> None:
+        pass
 
 
 def _row(node_id: str, embedding: list[float] | None) -> dict:
@@ -64,7 +63,7 @@ def resets(monkeypatch: pytest.MonkeyPatch) -> list[_RecordingVdb]:
     created: list[_RecordingVdb] = []
 
     def _get_data_vdb(**kwargs: Any) -> _RecordingVdb:
-        assert kwargs.get("reset") is True
+        assert not kwargs.get("reset")
         vdb = _RecordingVdb()
         created.append(vdb)
         return vdb
@@ -83,36 +82,27 @@ def _embed_yielding(monkeypatch: pytest.MonkeyPatch, *chunks: list[dict]) -> Non
     monkeypatch.setattr(mod, "batch_embed_chunks", _chunks)
 
 
-def test_a_chunk_that_failed_to_embed_does_not_reset_the_catalog(
+@pytest.mark.parametrize("failed_index", [0, 1])
+def test_failed_chunk_preserves_previous_index(
+    resets: list[_RecordingVdb], monkeypatch: pytest.MonkeyPatch, failed_index: int
+) -> None:
+    from auto_ontology.ingestion_service.ingest import run_ingest
+
+    chunks = [[_row("a", [0.1, 0.2])], [_row("b", [0.2, 0.1])]]
+    chunks[failed_index][0]["metadata"].pop("embedding")
+    _embed_yielding(monkeypatch, *chunks)
+
+    with pytest.raises(RuntimeError, match="Incomplete embedding chunk"):
+        run_ingest(_Connector())
+
+    assert resets[0].written == ["old-a", "old-b"]
+
+
+def test_complete_refresh_publishes_all_chunks(
     resets: list[_RecordingVdb], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from auto_ontology.ingestion_service.ingest import run_ingest
 
-    _embed_yielding(
-        monkeypatch,
-        [_row("a", None), _row("b", [])],
-    )
-
+    _embed_yielding(monkeypatch, [_row("a", [0.1, 0.2])], [_row("b", [0.2, 0.1])])
     run_ingest(_Connector())
-
-    assert resets == []
-
-
-def test_the_reset_waits_for_the_first_chunk_that_embedded(
-    resets: list[_RecordingVdb], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from auto_ontology.ingestion_service.ingest import run_ingest
-
-    _embed_yielding(
-        monkeypatch,
-        [_row("a", None)],
-        [_row("b", [0.1, 0.2]), _row("c", [])],
-    )
-
-    run_ingest(_Connector())
-
-    assert len(resets) == 1
-    written = [
-        record["metadata"]["id"] for batch in resets[0].written for record in batch
-    ]
-    assert written == ["b"]
+    assert resets[0].written == ["a", "b"]

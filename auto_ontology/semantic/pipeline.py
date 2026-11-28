@@ -204,7 +204,7 @@ def compile_semantic_layer(
             )
         except Exception:
             logger.exception("Unexpected error processing table %s", table_name)
-            return None
+            raise
         finally:
             commit_slot.skip_if_unused()
 

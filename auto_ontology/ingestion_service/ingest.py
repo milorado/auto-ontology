@@ -92,10 +92,9 @@ def run_ingest(connector: SQLDatabase) -> None:
     the embed step (:func:`auto_ontology.utils.embedding.batch_embed_chunks`).
 
     Embedding is the long pole — minutes of remote round trips against tens of
-    seconds for everything else — so its chunks are written to pgvector as they
-    arrive rather than buffered into one DataFrame. That keeps peak memory to a
-    chunk, overlaps the write with the next chunk's embed, and means a failure
-    three minutes in has already persisted most of the catalog.
+    seconds for everything else — so its chunks are written to pgvector in batches
+    in a temporary table. Readers keep the old database index until all of
+    the expected records are ready to publish.
     """
     if connector is None:
         raise ValueError("Connector is not set")
@@ -121,32 +120,26 @@ def run_ingest(connector: SQLDatabase) -> None:
         (tables_df, columns_df)
     )
 
-    data_vdb = None
-    rows_written = 0
-    for chunk in batch_embed_chunks(embed_rows, embed_params, label=database_name):
-        records = to_vdb_records(chunk)
-        if not records:
-            # Every row in the chunk came back without an embedding. Already
-            # logged as a warning by the embed step; nothing to write.
-            continue
-        if data_vdb is None:
-            # Reset lazily, on the first chunk that actually has something to
-            # write. Resetting up front would delete the live catalog and then
-            # spend minutes embedding, so a failed embed — a bad key, a dead
-            # endpoint — would leave retrieval with nothing instead of with the
-            # previous run's rows.
-            data_vdb = get_data_vdb(database_name=database_name, reset=True)
-        rows_written += data_vdb.run(records)
+    def embedded_records() -> Iterator[list[dict[str, Any]]]:
+        for chunk in batch_embed_chunks(embed_rows, embed_params, label=database_name):
+            records = to_vdb_records(chunk)
+            if sum(map(len, records)) != len(chunk):
+                raise RuntimeError(f"Incomplete embedding chunk for {database_name}")
+            yield from records
 
-    if rows_written:
+    rows_written = 0
+    if len(embed_rows):
+        data_vdb = get_data_vdb(database_name=database_name)
+        try:
+            rows_written = data_vdb.replace_database_records(
+                embedded_records(), expected_rows=len(embed_rows)
+            )
+        finally:
+            data_vdb.close()
         logger.info("Tabular ingest result: %d rows written to pgvector", rows_written)
     else:
-        # Previously silent, which read exactly like a successful embed. An empty
-        # result is normal for a catalog that has not changed, but it is also what
-        # a broken embed step produces, so it is worth a line either way.
         logger.info(
-            "No embedding rows produced for database %s — nothing written to "
-            "pgvector (expected when the catalog is unchanged)",
+            "No embedding rows produced for database %s — nothing written to pgvector",
             database_name,
         )
 

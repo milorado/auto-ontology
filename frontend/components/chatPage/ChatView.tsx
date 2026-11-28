@@ -43,6 +43,7 @@ export const ChatView = () => {
 		steps,
 		liveSql,
 		isLoading,
+		submissionError,
 		sendMessage,
 		resumeIfRunning,
 		stopGeneration,
@@ -191,7 +192,7 @@ export const ChatView = () => {
 	);
 
 	const handleSend = useCallback(
-		async (text: string): Promise<boolean> => {
+		async (text: string): Promise<boolean | null> => {
 			let convId = activeConvId;
 			if (!convId) {
 				try {
@@ -241,6 +242,12 @@ export const ChatView = () => {
 							liveSql={liveSql}
 							messageListLoading={messageListLoading}
 						/>
+
+						{submissionError && (
+							<p role="alert" className="px-4 text-sm text-red-600">
+								{submissionError}
+							</p>
+						)}
 
 						<ChatInput
 							onSend={handleSend}

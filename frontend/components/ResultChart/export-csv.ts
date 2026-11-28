@@ -1,24 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import type { ChartCell, ChartSpec } from './types';
-
-/** Leading characters a spreadsheet may execute as a formula. */
-const FORMULA_TRIGGER = /^[=+\-@\t\r]/;
-
-/**
- * Serialize a cell to a CSV field: neutralize spreadsheet formula injection on
- * string cells (a leading `=`/`+`/`-`/`@` text becomes an inert `'`-prefixed
- * string), then quote per RFC 4180 when the field holds a comma, quote, or
- * newline. Numeric cells pass through so real negatives are never mangled.
- */
-function escapeField(value: ChartCell): string {
-	if (value == null) return '';
-	let text = String(value);
-	if (typeof value === 'string' && FORMULA_TRIGGER.test(text)) text = `'${text}`;
-	if (/[",\n\r]/.test(text)) return `"${text.replace(/"/g, '""')}"`;
-	return text;
-}
+import { csvField } from '@/lib/csv';
+import type { ChartSpec } from './types';
 
 /** Slugify a chart title into a safe `.csv` filename. */
 function toFilename(title: string): string {
@@ -40,9 +24,9 @@ export function specToCsv(spec: ChartSpec): { filename: string; csv: string } {
 	const columns = [spec.x.key, ...spec.series.map((s) => s.key)];
 	const headers = [spec.x.label ?? spec.x.key, ...spec.series.map((s) => s.label ?? s.key)];
 
-	const lines = [headers.map(escapeField).join(',')];
+	const lines = [headers.map(csvField).join(',')];
 	for (const row of spec.data) {
-		lines.push(columns.map((key) => escapeField(row[key] ?? null)).join(','));
+		lines.push(columns.map((key) => csvField(row[key] ?? null)).join(','));
 	}
 
 	return { filename: toFilename(spec.title), csv: lines.join('\r\n') };

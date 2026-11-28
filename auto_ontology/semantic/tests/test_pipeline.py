@@ -10,6 +10,8 @@ import threading
 from typing import Any
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from auto_ontology.semantic.models import ProcessTableResult
 from auto_ontology.semantic.pipeline import compile_semantic_layer
 
@@ -110,10 +112,15 @@ def test_compile_continues_after_error(
     mock_fetch_ctx: MagicMock,
     _mock_process: MagicMock,
 ) -> None:
-    """process_table raising an exception should not abort the loop."""
-    mock_fetch_tables.return_value = [{"id": "t1", "name": "orders", "description": ""}]
+    """The remaining tables run, but a failed table must fail the pass."""
+    mock_fetch_tables.return_value = [
+        {"id": "t1", "name": "orders"},
+        {"id": "t2", "name": "customers"},
+    ]
     mock_fetch_ctx.return_value = {"columns": [{"name": "x"}], "fks": []}
+    _mock_process.side_effect = [RuntimeError("boom"), ProcessTableResult()]
 
-    count = compile_semantic_layer("dbx")
+    with pytest.raises(RuntimeError, match="boom"):
+        compile_semantic_layer("dbx")
 
-    assert count == 0
+    assert _mock_process.call_count == 2

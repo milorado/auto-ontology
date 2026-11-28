@@ -16,6 +16,7 @@
 // deleting its owner therefore revokes the script's access immediately.
 
 import { auth } from '@/auth/auth';
+import { activeIdentity, identitySelect } from '@/auth/account-status';
 import { getPrisma } from '@/lib/prisma';
 
 /** Prefix every Auto Ontology-minted token carries (see the apiKey plugin config). */
@@ -70,9 +71,7 @@ export async function verifyApiToken(
 	// stored on the token, so a role change (or a ban) takes effect immediately.
 	const user = await getPrisma().user.findUnique({
 		where: { id: key.referenceId },
-		select: { id: true, role: true, banned: true },
+		select: identitySelect,
 	});
-	if (!user || user.banned) return null;
-
-	return { id: user.id, role: user.role };
+	return activeIdentity(user);
 }

@@ -17,10 +17,12 @@ import logging
 import os
 import threading
 import time
+import uuid
 from typing import Any, Iterable, Optional
 
 import psycopg
 from psycopg import sql
+from psycopg.types.json import Jsonb
 from langchain_core.documents import Document
 from langchain_core.embeddings import Embeddings
 from langchain_postgres import Column, PGEngine, PGVectorStore
@@ -398,6 +400,101 @@ class PostgresVDB:
             skipped,
         )
         return inserted
+
+    def replace_database_records(
+        self, chunks: Iterable[list[dict[str, Any]]], *, expected_rows: int
+    ) -> int:
+        """Stream a complete replacement into a session-local table before publishing."""
+        if not self.database_name or expected_rows <= 0:
+            raise ValueError(
+                "A database and a non-empty expected row count are required"
+            )
+
+        table = sql.Identifier(self.schema_name, self.collection_name)
+        columns = sql.SQL(
+            "langchain_id, content, embedding, database_name, label, langchain_metadata"
+        )
+        written = 0
+        # Autocommit while staging so no transaction stays open across network
+        # inference calls. Closing the connection also discards a failed stage.
+        with psycopg.connect(self.connection_string, autocommit=True) as conn:
+            if not self._table_exists():
+                # Concurrent first ingests can both see an absent collection.
+                # Only one initializes the LangChain table and its vector index.
+                with conn.transaction():
+                    conn.execute(
+                        "SELECT pg_advisory_xact_lock(hashtext(%s), hashtext(%s))",
+                        (self.schema_name, self.collection_name),
+                    )
+                    if not self._table_exists():
+                        self.create_index()
+            with conn.cursor() as cur:
+                cur.execute(
+                    sql.SQL(
+                        "CREATE TEMP TABLE ingest_stage AS SELECT {} FROM {} WITH NO DATA"
+                    ).format(columns, table)
+                )
+                for chunk in chunks:
+                    with cur.copy("COPY pg_temp.ingest_stage FROM STDIN") as copy:
+                        for record in chunk:
+                            metadata = dict(record["metadata"])
+                            database_name = metadata.pop("database_name")
+                            if database_name != self.database_name:
+                                raise ValueError(
+                                    "Embedding record belongs to another database"
+                                )
+                            vector = metadata.pop("embedding")
+                            if not vector:
+                                raise ValueError("Embedding record has no vector")
+                            label = metadata.pop("label", None)
+                            content = (
+                                record.get("text")
+                                or record.get("content")
+                                or metadata["content"]
+                            )
+                            copy.write_row(
+                                (
+                                    uuid.uuid4(),
+                                    content,
+                                    str([float(v) for v in vector]),
+                                    database_name,
+                                    label,
+                                    Jsonb(
+                                        {
+                                            "document_type": record.get(
+                                                "document_type"
+                                            ),
+                                            **metadata,
+                                        }
+                                    ),
+                                )
+                            )
+                            written += 1
+                if written != expected_rows:
+                    raise RuntimeError(
+                        f"Incomplete embedding refresh for {self.database_name}: "
+                        f"{written} of {expected_rows} rows embedded"
+                    )
+                with conn.transaction():
+                    # Serialize publishers and ordinary concurrent writes through
+                    # the short delete/insert window; SELECTs see either generation.
+                    cur.execute(
+                        sql.SQL("LOCK TABLE {} IN SHARE ROW EXCLUSIVE MODE").format(
+                            table
+                        )
+                    )
+                    cur.execute(
+                        sql.SQL("DELETE FROM {} WHERE database_name = %s").format(
+                            table
+                        ),
+                        (self.database_name,),
+                    )
+                    cur.execute(
+                        sql.SQL(
+                            "INSERT INTO {} ({}) SELECT {} FROM pg_temp.ingest_stage"
+                        ).format(table, columns, columns)
+                    )
+        return written
 
     def delete_by_database(self, database_name: str) -> list[str]:
         """Delete all rows whose ``database_name`` column matches ``database_name``.

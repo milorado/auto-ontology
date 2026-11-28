@@ -66,6 +66,7 @@ export const useChat = () => {
 	// query on screen.
 	const liveSqlRef = useRef<string | null>(null);
 	const [isLoading, setIsLoading] = useState(false);
+	const [submissionError, setSubmissionError] = useState<string | null>(null);
 	const controllerRef = useRef<AbortController | null>(null);
 	// Bumped on every `sendMessage`/`stopGeneration`/`clearConversation` so a
 	// `charts` event landing after the user stopped/started a new turn can
@@ -151,7 +152,7 @@ export const useChat = () => {
 	// result have no Message 2 at all, and simply run out of attempts with the
 	// transcript already up to date.
 	const pollForPersistedAssistant = useCallback(
-		async (conversationId: string, watchController: AbortController) => {
+		async (conversationId: string, watchController: AbortController, requestId: number) => {
 			for (let attempt = 0; attempt < REFETCH_ATTEMPTS; attempt += 1) {
 				if (watchController.signal.aborted || controllerRef.current) return;
 				await sleep(REFETCH_DELAY_MS);
@@ -159,6 +160,8 @@ export const useChat = () => {
 
 				try {
 					const detail = await conversationsApi.get(conversationId);
+					if (watchController.signal.aborted || requestId !== requestIdRef.current)
+						return;
 					const conv = toConversation(detail);
 					const last = conv.messages[conv.messages.length - 1];
 					if (last?.role !== 'assistant') continue;
@@ -175,6 +178,7 @@ export const useChat = () => {
 
 	useEffect(
 		() => () => {
+			requestIdRef.current += 1;
 			controllerRef.current?.abort();
 			controllerRef.current = null;
 			resumeControllerRef.current?.abort();
@@ -232,6 +236,7 @@ export const useChat = () => {
 
 			const controller = watchChat(conversationId, {
 				onStep(event) {
+					if (requestId !== requestIdRef.current) return;
 					sawActivity = true;
 					activeRunConvIdRef.current = conversationId;
 					setIsLoading(true);
@@ -242,6 +247,7 @@ export const useChat = () => {
 				// tab that reattaches mid-run catches up to whatever SQL the
 				// agent is on right now, exactly like one that watched all along.
 				onSql(event) {
+					if (requestId !== requestIdRef.current) return;
 					updateLiveSql(event.sql);
 				},
 
@@ -261,6 +267,7 @@ export const useChat = () => {
 				// about to rebuild from the live buffer: drop them first so it
 				// doesn't land on top as a duplicate.
 				onResult(event) {
+					if (requestId !== requestIdRef.current) return;
 					setMessages((prev) => {
 						let cut = prev.length;
 						while (cut > 0 && prev[cut - 1].role === 'assistant') cut -= 1;
@@ -288,13 +295,10 @@ export const useChat = () => {
 				},
 
 				onCharts(event) {
+					if (requestId !== requestIdRef.current) return;
 					appendChartsMessage(event, requestId);
-					if (requestId === requestIdRef.current) {
-						setSteps((prev) =>
-							prev.map((s) => ({ ...s, status: 'completed' as const })),
-						);
-						setIsLoading(false);
-					}
+					setSteps((prev) => prev.map((s) => ({ ...s, status: 'completed' as const })));
+					setIsLoading(false);
 					if (resumeControllerRef.current === controller) {
 						activeRunConvIdRef.current = null;
 						resumeControllerRef.current = null;
@@ -302,6 +306,7 @@ export const useChat = () => {
 				},
 
 				onError(event) {
+					if (requestId !== requestIdRef.current) return;
 					if (resumeControllerRef.current === controller) {
 						activeRunConvIdRef.current = null;
 						resumeControllerRef.current = null;
@@ -327,6 +332,7 @@ export const useChat = () => {
 				},
 
 				onDone() {
+					if (requestId !== requestIdRef.current) return;
 					if (resumeControllerRef.current === controller) {
 						activeRunConvIdRef.current = null;
 						resumeControllerRef.current = null;
@@ -352,7 +358,7 @@ export const useChat = () => {
 					// row yet — poll briefly before giving up.
 					const last = messagesRef.current[messagesRef.current.length - 1];
 					if (last?.role === 'user') {
-						void pollForPersistedAssistant(conversationId, controller);
+						void pollForPersistedAssistant(conversationId, controller, requestId);
 					}
 				},
 			});
@@ -371,15 +377,19 @@ export const useChat = () => {
 
 	// Resolves true once the backend accepted the question, false if it was
 	// refused before the stream started — the caller uses that to decide
-	// whether the typed text can be discarded.
+	// whether to restore the draft. Null means this send was abandoned; its
+	// draft must not reappear in a different conversation.
 	const sendMessage = useCallback(
-		async (text: string, conversationId: string | null): Promise<boolean> => {
+		async (text: string, conversationId: string | null): Promise<boolean | null> => {
 			// A background resume may still be tailing this conversation (its
 			// `isLoading` only flips on the first step, so the input isn't locked).
 			// Drop it — this send supersedes it.
 			resumeControllerRef.current?.abort();
 			resumeControllerRef.current = null;
 
+			controllerRef.current?.abort();
+			const controller = new AbortController();
+			controllerRef.current = controller;
 			const userMsg: ChatMessage = {
 				id: uid(),
 				role: 'user',
@@ -395,8 +405,23 @@ export const useChat = () => {
 			setSteps([]);
 			updateLiveSql(null);
 			setIsLoading(true);
+			setSubmissionError(null);
 			const requestId = (requestIdRef.current += 1);
-			activeRunConvIdRef.current = conversationId;
+			const isCurrent = () =>
+				!controller.signal.aborted && requestId === requestIdRef.current;
+			let started = false;
+			let settle: (accepted: boolean | null) => void = () => {};
+			const accepted = new Promise<boolean | null>((resolve) => {
+				settle = resolve;
+			});
+			controller.signal.addEventListener(
+				'abort',
+				() => {
+					if (!started) setMessages((prev) => prev.filter((m) => m.id !== userMsg.id));
+					settle(null);
+				},
+				{ once: true },
+			);
 
 			const finishRun = () => {
 				setSteps((prev) => prev.map((s) => ({ ...s, status: 'completed' as const })));
@@ -409,29 +434,31 @@ export const useChat = () => {
 			// held for a few hundred ms (which would 409 and leave the question
 			// looking like it never sent).
 			const pendingCancel = cancelInFlightRef.current;
-			if (pendingCancel) await pendingCancel;
+			if (pendingCancel) await Promise.race([pendingCancel, accepted]);
+			if (!isCurrent()) return accepted;
+			activeRunConvIdRef.current = conversationId;
 
-			let settle: (accepted: boolean) => void = () => {};
-			const accepted = new Promise<boolean>((resolve) => {
-				settle = resolve;
-			});
-
-			const controller = streamChat(
+			streamChat(
 				{ question: text, conversationId },
 				{
 					onStart() {
+						if (!isCurrent()) return;
+						started = true;
 						settle(true);
 					},
 
 					onStep(event) {
+						if (!isCurrent()) return;
 						setSteps((prev) => applyStepEvent(prev, event));
 					},
 
 					onSql(event) {
+						if (!isCurrent()) return;
 						updateLiveSql(event.sql);
 					},
 
 					onResult(event) {
+						if (!isCurrent()) return;
 						appendSqlAnswerMessage(event.answer);
 						// The answer bubble owns the SQL from here on.
 						updateLiveSql(null);
@@ -457,8 +484,9 @@ export const useChat = () => {
 					},
 
 					onCharts(event) {
+						if (!isCurrent()) return;
 						appendChartsMessage(event, requestId);
-						if (requestId === requestIdRef.current) finishRun();
+						finishRun();
 					},
 
 					// Safety net: normally `onResult` (no executed result) or
@@ -467,21 +495,22 @@ export const useChat = () => {
 					// chart step then failed to produce one — without this, the UI
 					// would be stuck on "Building charts" forever.
 					onDone() {
-						if (requestId === requestIdRef.current) finishRun();
+						if (isCurrent()) finishRun();
 					},
 
 					onError(event) {
+						if (!isCurrent()) return;
 						const message = event.message.trim() || GENERIC_ANSWER_ERROR;
 						finishRun();
 
-						// Another stream already owns this conversation (a second tab,
-						// or a run we stopped watching but couldn't cancel). Nothing
-						// was submitted, so roll back the optimistic user turn, keep
-						// the question in the input, and attach to the live run.
-						if (message === CONVERSATION_IN_PROGRESS && conversationId) {
+						if (!started) {
 							setMessages((prev) => prev.filter((m) => m.id !== userMsg.id));
 							settle(false);
-							resumeIfRunning(conversationId);
+							if (message === CONVERSATION_IN_PROGRESS && conversationId) {
+								resumeIfRunning(conversationId);
+							} else {
+								setSubmissionError(message);
+							}
 							return;
 						}
 
@@ -491,12 +520,11 @@ export const useChat = () => {
 							sql: liveSqlRef.current ?? undefined,
 						});
 						updateLiveSql(null);
-						settle(true);
 					},
 				},
+				controller,
 			);
 
-			controllerRef.current = controller;
 			return accepted;
 		},
 		[
@@ -512,6 +540,7 @@ export const useChat = () => {
 	// persists its answer, so reopening the conversation picks it back up.
 	const clearConversation = useCallback(() => {
 		stopGeneration(false);
+		setSubmissionError(null);
 		setMessages([]);
 		setSteps([]);
 		updateLiveSql(null);
@@ -523,6 +552,7 @@ export const useChat = () => {
 		steps,
 		liveSql,
 		isLoading,
+		submissionError,
 		sendMessage,
 		resumeIfRunning,
 		stopGeneration,

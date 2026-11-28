@@ -22,6 +22,7 @@ import { getCurrentSession } from '@/auth/auth-guards';
 import { extractApiToken, verifyApiToken } from '@/auth/api-token';
 import { extractOAuthToken, verifyOAuthToken } from '@/auth/oauth-token';
 import { verifyBearer } from '@/auth/bearer';
+import { activeIdentity, identitySelect } from '@/auth/account-status';
 import { getPrisma } from '@/lib/prisma';
 
 export type ResolvedUser = { id: string; role: string | null };
@@ -58,17 +59,17 @@ export async function resolveUser(): Promise<ResolvedUser | null> {
 	if (principal.email) {
 		const user = await prisma.user.findFirst({
 			where: { email: principal.email },
-			select: { id: true, role: true },
+			select: identitySelect,
 		});
-		if (user) return { id: user.id, role: user.role };
+		if (user) return activeIdentity(user);
 	}
 
 	if (principal.subject) {
 		const account = await prisma.account.findFirst({
 			where: { accountId: principal.subject },
-			select: { user: { select: { id: true, role: true } } },
+			select: { user: { select: identitySelect } },
 		});
-		if (account?.user) return { id: account.user.id, role: account.user.role };
+		return activeIdentity(account?.user ?? null);
 	}
 
 	return null;
